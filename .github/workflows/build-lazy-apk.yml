@@ -2,6 +2,8 @@
 name: Build Lazy JIT APK (Clean-Room)
 
 on:
+  push:
+    branches: [mali-support]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -34,7 +36,21 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
           df -h
 
+      - name: Restore fixed fork signing key (stable updates between builds)
+        env:
+          WD_KEYSTORE_B64: ${{ secrets.WD_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$WD_KEYSTORE_B64" ]; then
+            mkdir -p work
+            printf '%s' "$WD_KEYSTORE_B64" | base64 -d > work/ci-release.p12
+            echo "WD_KEYSTORE=/w/work/ci-release.p12" >> "$GITHUB_ENV"
+            echo "WD_KEY_ALIAS=wdrecomp" >> "$GITHUB_ENV"
+          fi
+
       - name: Build clean-room Lazy JIT APK
+        env:
+          WD_KEYSTORE_PASSWORD: ${{ secrets.WD_KEYSTORE_PASSWORD }}
+          WD_KEY_PASSWORD: ${{ secrets.WD_KEYSTORE_PASSWORD }}
         run: |
           chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/fetch_deps.sh
           ./build.sh --lazy

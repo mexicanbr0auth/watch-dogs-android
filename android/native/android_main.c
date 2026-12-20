@@ -24,6 +24,9 @@ void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
 void wdLoadCustomVulkanDriver(const char *tempDir);
 const char *wdGetVulkanDriverSummary(void);
 const char *wdGetDetectedGpu(void);
+int wdIsMaliGpu(void);
+uint32_t wdGetGpuVendorId(void);
+uint32_t wdGetGpuApiVersion(void);
 void w64_user32_set_screen(int w, int h);
 void w64_user32_post_input(uint32_t msg, uint64_t wp, uint64_t lp);
 void w64_user32_key_state(int vk, int down);
@@ -355,10 +358,10 @@ static void seed_wd_config(const char *userdir, int sw, int sh, int fps_cap, con
     snprintf(dir, sizeof dir, "%s/C/Users/Player/Documents/My Games/Watch_Dogs/00000000-0000-0000-0000-000000000001", userdir);
     mkdirs(dir);
     snprintf(p, sizeof p, "%s/GamerProfile.xml", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_wd_v1", userdir);
+    snprintf(mp, sizeof mp, "%s/.cfg_wd_v2", userdir);
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
     uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
-    int low_ram = (ram <= (9ull << 30));
+    int low_ram = (ram <= ((13ull << 30) / 2)); /* <= 6.5 GiB */
     int is_low = (preset && strcmp(preset, "low") == 0);
     int is_high = (preset && strcmp(preset, "high") == 0);
 
@@ -374,17 +377,19 @@ static void seed_wd_config(const char *userdir, int sw, int sh, int fps_cap, con
     if (access(p, F_OK) == 0 && strcmp(have_sig, want_sig) == 0) return;
 
     const char *qual = is_low ? "low" : (is_high ? "high" : "medium");
-    const char *texq = is_low ? "low" : (is_high ? (low_ram ? "medium" : "high") : "medium");
+    const char *texq = is_low ? "low" : (is_high ? (low_ram ? "medium" : "high") : (low_ram ? "low" : "medium"));
     const char *shdq = is_low ? "low" : (is_high ? "high" : "low");
     const char *refq = is_low ? "low" : (is_high ? "high" : "medium");
     const char *shdrq = is_low ? "low" : (is_high ? "high" : "medium");
     const char *watq = is_low ? "low" : (is_high ? "high" : "medium");
     const char *lodq = is_low ? "low" : (is_high ? "high" : "medium");
-    const char *aa   = is_low ? "none" : "fxaa";
-    const char *ao   = is_low ? "off" : (is_high ? "hbaoplus_low" : "ssao");
+    const char *aa   = (is_low || low_ram) ? "none" : "fxaa";
+    const char *ao   = (is_low || low_ram) ? "off" : (is_high ? "hbaoplus_low" : "ssao");
     int hdr = is_high ? 1 : 0;
 
-    FILE *f = fopen(p, "wb");
+    char tmpp[1600];
+    snprintf(tmpp, sizeof tmpp, "%s.tmp", p);
+    FILE *f = fopen(tmpp, "wb");
     if (!f) return;
     fprintf(f,
         "<GamerProfile bFirstUplayBoot=\"0\" bFirstMPBoot=\"0\" bNeverShowUplayFlow=\"1\" bAskAgainLaterToS=\"0\" NbTimesUserWasAskedForPremiumMembership=\"0\">\r\n"
@@ -418,10 +423,18 @@ static void seed_wd_config(const char *userdir, int sw, int sh, int fps_cap, con
         "</GamerProfile>\r\n",
         sw, sh, qual, texq, shdq, refq, shdrq, watq, lodq, aa, ao, hdr);
     fclose(f);
+    rename(tmpp, p);
     mf = fopen(mp, "wb");
     if (mf) { fputs(want_sig, mf); fclose(mf); }
     w64_log("[android] wrote GamerProfile.xml (%dx%d, preset=%s, %d fps, tex=%s, shd=%s, aa=%s, low_ram=%d)",
             sw, sh, preset ? preset : "balanced", fps_cap, texq, shdq, aa, low_ram);
+}
+
+static int wd_fps_cap(void)
+{
+    const char *e = getenv("W64_FPS_CAP");
+    int v = (e && *e) ? atoi(e) : 0;
+    return (v >= 15 && v <= 60) ? v : 30;
 }
 
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
@@ -443,13 +456,31 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
         setenv("XDG_CACHE_HOME", mcache, 0);
     }
-    /* Enable hardware robustBufferAccess/robustness2 for D3D11 out-of-bounds read safety.
-     * Keep full DXVK render-pass barriers & store ops (disable RE2-specific RP_OPT/TBDR_OPT
-     * shortcuts) so Disrupt Engine's deferred/shadow/readback passes never corrupt GMEM tiles. */
-    setenv("HP_DXVK_NO_ROBUST", "0", 0);
-    setenv("HP_DXVK_RP_OPT", "0", 0);
-    setenv("HP_DXVK_TBDR_OPT", "0", 0);
-    setenv("HP_DXVK_NO_INVPOS", "0", 0);
+    /* Load the Vulkan driver FIRST so the GPU vendor is known before DXVK defaults
+     * are chosen. debug.wdrecomp.env overrides (overwrite=1) still win over every
+     * setenv(...,0) below, so each switch stays A/B-testable via setprop. */
+    {
+        const char *vk_tmp0 = getenv("WD_VK_TEMP_DIR");
+        wdLoadCustomVulkanDriver(vk_tmp0 ? vk_tmp0 : w64_userdir);
+    }
+    if (wdIsMaliGpu()) {
+        /* Mali profile: TBDR tile load/store elision + render-pass dependency
+         * trimming are the big wins on a deferred engine; robust bounds checks
+         * and invariant position stay ON for correctness until A/B-tested on
+         * device (HP_DXVK_NO_ROBUST=1 / HP_DXVK_NO_INVPOS=1 via setprop). */
+        setenv("HP_DXVK_NO_ROBUST", "0", 0);
+        setenv("HP_DXVK_RP_OPT", "1", 0);
+        setenv("HP_DXVK_TBDR_OPT", "1", 0);
+        setenv("HP_DXVK_NO_INVPOS", "0", 0);
+    } else {
+        /* Adreno/other: keep full DXVK render-pass barriers & store ops so
+         * Disrupt's deferred/shadow/readback passes never corrupt GMEM tiles
+         * (the configuration hardware-verified on Adreno 730). */
+        setenv("HP_DXVK_NO_ROBUST", "0", 0);
+        setenv("HP_DXVK_RP_OPT", "0", 0);
+        setenv("HP_DXVK_TBDR_OPT", "0", 0);
+        setenv("HP_DXVK_NO_INVPOS", "0", 0);
+    }
     {
         char errp[1200];
         snprintf(errp, sizeof errp, "%s/stderr.log", w64_userdir);
@@ -470,8 +501,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         sigaction(SIGABRT, &sa, NULL);
     }
     if (!getenv("DXVK_CONFIG_FILE")) {
-        const char *fe0 = getenv("W64_FPS_CAP");
-        int fcap0 = (fe0 && atoi(fe0) == 30) ? 30 : 60;
+        int fcap0 = wd_fps_cap();
+        const char *preset0 = getenv("W64_GFX_PRESET");
+        int weak0 = wdIsMaliGpu() || (preset0 && strcmp(preset0, "low") == 0);
         char confp[1200];
         snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
         FILE *cf = fopen(confp, "w");
@@ -481,9 +513,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 "d3d11.relaxedBarriers = False\n"
                 "d3d11.floatControls = False\n"
                 "dxvk.numCompilerThreads = %d\n"
-                "dxgi.maxFrameLatency = %d\n",
-                (fcap0 <= 30) ? 2 : 3,
-                (fcap0 <= 30) ? 2 : 3);
+                "dxgi.maxFrameLatency = %d\n"
+                "%s",
+                weak0 ? 1 : ((fcap0 <= 30) ? 2 : 3),
+                weak0 ? 1 : ((fcap0 <= 30) ? 2 : 3),
+                weak0 ? "d3d11.samplerAnisotropy = 2\n" : "");
             fclose(cf);
             setenv("DXVK_CONFIG_FILE", confp, 0);
         }
@@ -496,10 +530,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}
 
-    /* Load selected Vulkan driver (Auto Adreno-6xx/legacy-7xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
-    const char *vk_tmp = getenv("WD_VK_TEMP_DIR");
-    wdLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
-
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { w64_log("[android] SDL_Init: %s", SDL_GetError()); return 1; }
     g_win = SDL_CreateWindow("Watch_Dogs", 0, 0, SDL_WINDOW_FULLSCREEN);
@@ -508,10 +538,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     const char *rs = getenv("W64_RENDER_SIZE");
     if (rs) sscanf(rs, "%dx%d", &g_sw, &g_sh);
     if (g_sw < g_sh) { int t = g_sw; g_sw = g_sh; g_sh = t; }
-    const char *fps_env = getenv("W64_FPS_CAP");
-    int fps_cap = (fps_env && atoi(fps_env) == 30) ? 30 : 60;
+    int fps_cap = wd_fps_cap();
     const char *preset = getenv("W64_GFX_PRESET");
-    if (!preset || !*preset) preset = "balanced";
+    if (!preset || !*preset) preset = wdIsMaliGpu() ? "low" : "balanced";
     w64_user32_set_screen(g_sw, g_sh);
     hp_wsi_set_screen((uint32_t)g_sw, (uint32_t)g_sh);
     char scr[32];
@@ -520,7 +549,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     seed_wd_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
 
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
-    w64_log("[diag] GPU: %s", wdGetDetectedGpu());
+    w64_log("[diag] GPU: %s (vendor %#x, Vulkan %u.%u.%u, mali=%d)", wdGetDetectedGpu(),
+            wdGetGpuVendorId(), (wdGetGpuApiVersion() >> 22) & 0x7f,
+            (wdGetGpuApiVersion() >> 12) & 0x3ff, wdGetGpuApiVersion() & 0xfff, wdIsMaliGpu());
     w64_log("[diag] %s", wdGetVulkanDriverSummary());
     w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | JIT: wdjit-v1", g_sw, g_sh, preset, fps_cap);
     w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,

@@ -26,9 +26,24 @@ extern "C" void dxvkAndroidSetInstanceProcAddr(void* entry);
 
 static char g_vk_summary[256] = "Vulkan driver: System (default)";
 static char g_vk_gpu[128] = "unknown";
+static uint32_t g_vk_vendor = 0;
+static uint32_t g_vk_api = 0;
 
 extern "C" const char* wdGetVulkanDriverSummary(void) { return g_vk_summary; }
 extern "C" const char* wdGetDetectedGpu(void) { return g_vk_gpu; }
+extern "C" uint32_t wdGetGpuVendorId(void) { return g_vk_vendor; }
+extern "C" uint32_t wdGetGpuApiVersion(void) { return g_vk_api; }
+/* ARM Mali / Immortalis: vendor 0x13B5, or a Mali/Immortalis device name when the
+ * vendor id is unavailable (custom driver probe path). */
+extern "C" int wdIsMaliGpu(void) {
+    if (g_vk_vendor == 0x13B5u) return 1;
+    if (g_vk_vendor != 0) return 0;
+    std::string lower;
+    for (const char* p = g_vk_gpu; *p; ++p)
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+    return (lower.find("mali") != std::string::npos ||
+            lower.find("immortalis") != std::string::npos) ? 1 : 0;
+}
 
 static void setSummary(const char* fmt, const char* a, const char* b = "", const char* c = "") {
     std::snprintf(g_vk_summary, sizeof(g_vk_summary), fmt, a ? a : "", b ? b : "", c ? c : "");
@@ -138,6 +153,8 @@ extern "C" void wdLoadCustomVulkanDriver(const char* tempDir) {
     uint32_t vendorId = 0, sysApiVersion = 0;
     std::string detectedGpu = readKgslModel();
     std::string vkGpu = querySystemVulkanGpu(&vendorId, &sysApiVersion);
+    g_vk_vendor = vendorId;
+    g_vk_api = sysApiVersion;
     if (detectedGpu.empty()) detectedGpu = vkGpu;
     if (!detectedGpu.empty()) std::snprintf(g_vk_gpu, sizeof(g_vk_gpu), "%s", detectedGpu.c_str());
 

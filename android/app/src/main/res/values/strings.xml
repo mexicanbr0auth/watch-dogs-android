@@ -17,12 +17,14 @@
     <string name="preset_balanced">Balanced (Recommended)</string>
     <string name="preset_high">High (PC Quality)</string>
     <string name="setting_res">Resolution: %1$s</string>
+    <string name="res_432p">432p (Mali floor · 768 px)</string>
     <string name="res_540p">540p (Fastest · 960 px)</string>
     <string name="res_720p">720p (Balanced · 1280 px)</string>
     <string name="res_900p">900p (Sharp · 1600 px)</string>
     <string name="res_1080p">1080p (Crisp · 1920 px)</string>
     <string name="res_native">Native (Full Screen)</string>
     <string name="setting_fps">Frame Rate: %1$s</string>
+    <string name="fps_24">24 FPS (Weak GPU / Cooler)</string>
     <string name="fps_30">30 FPS (Cooler / Battery)</string>
     <string name="fps_60">60 FPS (Smooth)</string>
     <string name="setting_driver">Vulkan Driver: %1$s</string>

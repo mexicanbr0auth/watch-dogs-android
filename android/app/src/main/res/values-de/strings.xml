@@ -17,12 +17,14 @@
     <string name="preset_balanced">Ausgewogen (Empfohlen)</string>
     <string name="preset_high">Hoch (PC-Qualität)</string>
     <string name="setting_res">Auflösung: %1$s</string>
+    <string name="res_432p">432p (Mali-Minimum · 768 px)</string>
     <string name="res_540p">540p (Am schnellsten · 960 px)</string>
     <string name="res_720p">720p (Ausgewogen · 1280 px)</string>
     <string name="res_900p">900p (Scharf · 1600 px)</string>
     <string name="res_1080p">1080p (Full HD · 1920 px)</string>
     <string name="res_native">Nativ (Volle Auflösung)</string>
     <string name="setting_fps">Bildrate: %1$s</string>
+    <string name="fps_24">24 FPS (Schwache GPU / Kühler)</string>
     <string name="fps_30">30 FPS (Kühler / Akku)</string>
     <string name="fps_60">60 FPS (Flüssig)</string>
     <string name="setting_driver">Vulkan-Treiber: %1$s</string>

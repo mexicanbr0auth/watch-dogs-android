@@ -171,12 +171,14 @@ public class Launcher extends Activity {
         if (am == null) return false;
         android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
         am.getMemoryInfo(mi);
-        return mi.totalMem > 0L && mi.totalMem <= (9L << 30);
+        return mi.totalMem > 0L && mi.totalMem <= (13L << 29); /* <= 6.5 GiB */
     }
 
-    private String defaultPreset() { return "balanced"; }
+    /* Weak devices (Mali-G57 class / <=6.5 GiB RAM) start at Low/540p instead of
+     * Balanced/720p+SSAO+FXAA, which is not viable on 2 GPU cores. Saved choices win. */
+    private String defaultPreset() { return isLowRamDevice() ? "low" : "balanced"; }
     private int defaultFps() { return 30; }
-    private String defaultRes() { return "720"; }
+    private String defaultRes() { return isLowRamDevice() ? "540" : "720"; }
 
     private void updateSettingButtons() {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -189,14 +191,15 @@ public class Launcher extends Activity {
 
         String res = p.getString(PREF_RES, defaultRes());
         int resStr = R.string.res_720p;
-        if ("540".equals(res)) resStr = R.string.res_540p;
+        if ("432".equals(res)) resStr = R.string.res_432p;
+        else if ("540".equals(res)) resStr = R.string.res_540p;
         else if ("900".equals(res)) resStr = R.string.res_900p;
         else if ("1080".equals(res)) resStr = R.string.res_1080p;
         else if ("native".equals(res)) resStr = R.string.res_native;
         resBtn.setText(getString(R.string.setting_res, getString(resStr)));
 
         int fps = p.getInt(PREF_FPS, defaultFps());
-        fpsBtn.setText(getString(R.string.setting_fps, getString(fps == 30 ? R.string.fps_30 : R.string.fps_60)));
+        fpsBtn.setText(getString(R.string.setting_fps, getString(fps == 24 ? R.string.fps_24 : fps == 60 ? R.string.fps_60 : R.string.fps_30)));
 
         String touch = p.getString(PREF_TOUCH, "auto");
         int tStr = R.string.touch_auto;
@@ -213,7 +216,8 @@ public class Launcher extends Activity {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         List<String> modes = new ArrayList<>();
         modes.add("auto");
-        modes.add("turnip");
+        /* Turnip is Adreno-only; offering it on Mali only causes a confusing fallback. */
+        if (new java.io.File("/sys/class/kgsl/kgsl-3d0/gpu_model").exists()) modes.add("turnip");
         modes.add("system");
         for (VulkanDriverManager.CustomDriver d : VulkanDriverManager.list(this)) {
             modes.add("custom:" + d.id);
@@ -480,14 +484,15 @@ public class Launcher extends Activity {
         resBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             String cur = p.getString(PREF_RES, defaultRes());
-            String next = "720".equals(cur) ? "900" : "900".equals(cur) ? "1080" : "1080".equals(cur) ? "native" : "native".equals(cur) ? "540" : "720";
+            String next = "432".equals(cur) ? "540" : "540".equals(cur) ? "720" : "720".equals(cur) ? "900" : "900".equals(cur) ? "1080" : "1080".equals(cur) ? "native" : "432";
             p.edit().putString(PREF_RES, next).apply();
             updateSettingButtons();
         });
         fpsBtn = new Button(this);
         fpsBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            int next = p.getInt(PREF_FPS, defaultFps()) == 60 ? 30 : 60;
+            int curFps = p.getInt(PREF_FPS, defaultFps());
+            int next = curFps == 24 ? 30 : curFps == 30 ? 60 : 24;
             p.edit().putInt(PREF_FPS, next).apply();
             updateSettingButtons();
         });
